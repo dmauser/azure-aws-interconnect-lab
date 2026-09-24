@@ -44,14 +44,14 @@ locals {
     type = 1
     name = "header"
     content = {
-      json = join("\n", compact([
+      # Paragraphs joined by a blank line. Not compact(): it would also strip
+      # the separators and collapse the markdown into one paragraph.
+      json = join("\n\n", [for p in [
         "## Azure <-> AWS Interconnect - ${var.prefix}",
-        "",
         "Azure VM `${azurerm_linux_virtual_machine.vm.name}` (${var.azure_location}) -> hub ExpressRoute gateway `${azurerm_virtual_network_gateway.ergw.name}` (${var.azure_hub_location}) -> Multicloud Interconnect -> AWS DXGW -> VGW -> EC2 `${aws_instance.vm.private_ip}` (${var.aws_region}).",
-        "",
         "Empty charts usually mean the Azure VM is deallocated by auto-shutdown: Connection Monitor probes from that VM, so no VM means no samples.",
-        var.enable_latency_probe ? "Hub-vantage latency (beside the gateway) lives on the probe dashboard: http://${azurerm_public_ip.vm.ip_address}:${var.probe_dashboard_port}/" : "",
-      ]))
+        var.enable_latency_probe ? "Hub-vantage latency (beside the gateway) lives on the probe dashboard: http://${azurerm_public_ip.vm.ip_address}:${var.probe_dashboard_port}/" : null,
+      ] : p if p != null])
     }
   }
 
