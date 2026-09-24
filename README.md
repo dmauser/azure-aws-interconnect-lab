@@ -264,6 +264,7 @@ prefix to AWS automatically.
 ├── terraform/            one root module; Azure and AWS split into separate files
 │   ├── interconnect.tf   only used when interconnect_mode = "create"
 │   ├── observability.tf  Log Analytics + Connection Monitor (optional)
+│   ├── dashboard.tf      Azure Monitor workbook over the above (with enable_observability)
 │   └── cloudinit/        MTU 1400 clamp on both VMs
 ├── scripts/              00-configure · 00-prereqs · 01-discover · 02-verify · 04-routes
 │                         05-latency · 99-destroy
@@ -384,6 +385,7 @@ Then pass `-AwsProfile <name>` / set `aws_profile` if you used a different name.
 | AWS VGW / DXGW / DXGW association | **0** |
 | Azure MCI circuit + egress | **0** (free during preview) |
 | Azure Container Instances `ci-mcilab-probe` — 0.5 vCPU / 0.5 GB, **always-on** | ~16 |
+| Azure Monitor workbook (interconnect dashboard) | **0** |
 | **Total** | **~177** |
 
 > [!WARNING]
@@ -521,6 +523,37 @@ All checks passed - the private cross-cloud path is up.
 > ExpressRoute advertises the **individual VNet prefixes**, not the `10.100.0.0/16`
 > supernet. The supernet exists only so the AWS security group can allow the whole Azure
 > range in one rule.
+
+### Interconnect dashboard
+
+`terraform/dashboard.tf` deploys an Azure Monitor workbook, **`mcilab - Azure <-> AWS
+interconnect`**, whenever `enable_observability = true`. Open it with:
+
+```powershell
+terraform -chdir=terraform output -raw dashboard_url
+```
+
+It shows, on one page with a time-range picker:
+
+| Section | Source | What to look for |
+|---|---|---|
+| **Data plane** | Connection Monitor (`NWConnectionMonitorTestResult` / `PathResult`) | Status per test, avg/p95 RTT, failed-check %, ICMP jitter, latest traceroute path |
+| **Control plane** | ER gateway platform metrics | Routes learned from / advertised to each BGP peer, route churn, bits/s, CPU, active flows |
+| **Traffic** | Traffic Analytics (`NTANetAnalytics`) | Bytes and top flows to/from the AWS VPC. Only included when `enable_flow_logs` and `enable_traffic_analytics` are both on |
+
+Reading it:
+
+- **Empty data-plane charts almost always mean the Azure VM is deallocated.** Connection
+  Monitor probes *from* that VM, so the nightly auto-shutdown stops the samples. The
+  gateway metrics keep reporting regardless.
+- **Routes learned from peer dropping to zero** is the control-plane signature of a broken
+  interconnect, and it explains a data-plane failure before anyone opens a shell.
+- **Several distinct traceroute paths is normal.** The gateway runs multiple instances and
+  traceroute lands on different ones. Watch for a *new* next hop, not the count.
+
+Workbooks are free and every panel reads data the lab already collects, so the dashboard
+adds no cost. It is Azure-only: there is no CloudWatch panel, and the hub-vantage latency
+lives on the [probe dashboard](#latency-probe).
 
 ### Dumping every routing table
 
@@ -909,7 +942,7 @@ discovers every one of them and writes them to `terraform.tfvars`, which is giti
 
 | Variable | Default | What it does |
 |---|---|---|
-| `enable_observability` | `true` | Log Analytics workspace + Connection Monitor probing the cross-cloud path continuously. Works everywhere. |
+| `enable_observability` | `true` | Log Analytics workspace + Connection Monitor probing the cross-cloud path continuously, plus the [interconnect dashboard](#interconnect-dashboard) workbook. Works everywhere. |
 | `enable_flow_logs` | `false` | VNet flow logs → storage. **Off by default**: flow logs authenticate with the storage *account key*, and many subscriptions deny that by policy (`KeyBasedAuthenticationNotPermitted`). See [lesson 8](docs/lessons-learned.md#8-vnet-flow-logs-need-storage-shared-keys--which-policy-often-forbids). |
 | `create_interconnect` | `true` | Set `false` to build both landing zones and the gateway but leave the clouds **unjoined**, then flip to `true` and re-apply to complete the link live — useful for demos. |
 | `azure_auto_shutdown_time` | `"2000"` | Nightly auto-shutdown for the Azure VM. `null` disables. |

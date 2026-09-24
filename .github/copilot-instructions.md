@@ -90,6 +90,7 @@ where both are null.
 | `terraform/aws.tf` | VPC, subnet, IGW, route table, VGW, DXGW association, SG, EC2 |
 | `terraform/interconnect.tf` | `interconnect_mode = "create"` only: the circuit/interconnect pair |
 | `terraform/observability.tf` | Log Analytics, Connection Monitor, optional VNet flow logs (see below) |
+| `terraform/dashboard.tf` | Azure Monitor workbook over Connection Monitor, ER gateway BGP metrics and Traffic Analytics; gated on `enable_observability` |
 | `terraform/data.tf` | locals (`circuit_id`, `dxgw_id`), my-IP lookup, SSH keypair, AMI lookup, `terraform_data.guardrails` preconditions |
 | `terraform/variables.tf` | every input; identifiers have **no defaults** so the lab cannot deploy into the wrong account |
 | `terraform/outputs.tf` | includes `resource_names`, which the scripts consume instead of hardcoding names |
