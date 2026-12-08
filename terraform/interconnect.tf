@@ -56,8 +56,8 @@ resource "azapi_resource" "mci" {
   # it in whatever region the VM happens to use.
   location = var.azure_hub_location
 
-  # The MultiCloud tier is a preview construct absent from the provider's
-  # embedded ARM schema, which would otherwise reject a valid body at plan time.
+  # The MultiCloud tier is absent from the provider's embedded ARM schema,
+  # which would otherwise reject a valid body at plan time.
   schema_validation_enabled = false
 
   body = {
@@ -77,7 +77,8 @@ resource "azapi_resource" "mci" {
       serviceProviderProperties = {
         serviceProviderName = "AWS"
         peeringLocation     = var.interconnect_peering_location
-        bandwidthInMbps     = var.interconnect_bandwidth_mbps
+        # 500 is free on both clouds; see the guardrails in data.tf.
+        bandwidthInMbps = var.interconnect_bandwidth_mbps
       }
     }
   }

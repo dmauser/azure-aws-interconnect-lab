@@ -9,7 +9,8 @@
     that would otherwise fail halfway through an apply:
 
       * the circuit is provisioned
-      * the circuit has ZERO gateway connections (preview limit is exactly one)
+      * the circuit has fewer than 10 gateway connections (the GA limit)
+      * the circuit bandwidth (only 500 Mbps is free tier)
       * a Direct Connect Gateway exists for the interconnect
       * that DXGW has no conflicting association
 
@@ -58,19 +59,28 @@ if ($circuit.serviceProviderProvisioningState -ne 'Provisioned') {
     Write-Host "  [FAIL] circuit is not Provisioned. Complete the activation-key exchange first." -ForegroundColor Red
 }
 
-# Azure Multicloud Interconnect preview supports exactly ONE gateway connection.
+$bw = $circuit.serviceProviderProperties.bandwidthInMbps
+if ($bw -and [int]$bw -ne 500) {
+    Write-Host "  [warn] circuit is $bw Mbps - billed on Azure and AWS; only 500 Mbps is free tier." -ForegroundColor Yellow
+}
+
+# Azure Multicloud Interconnect allows up to 10 gateway connections at GA.
 $existingConnections = @()
 foreach ($p in $circuit.peerings) {
     Write-Host ("  peering     : {0} state={1} vlan={2} peerASN={3}" -f $p.name, $p.state, $p.vlanId, $p.peerASN)
     if ($p.connections) { $existingConnections += $p.connections }
 }
 
-if ($existingConnections.Count -gt 0) {
-    Write-Host "  [FAIL] circuit already has $($existingConnections.Count) gateway connection(s); the preview limit is 1." -ForegroundColor Red
+if ($existingConnections.Count -ge 10) {
+    Write-Host "  [FAIL] circuit already has $($existingConnections.Count) gateway connection(s); the limit is 10." -ForegroundColor Red
+    $existingConnections | ForEach-Object { Write-Host "         - $($_.name)" }
+}
+elseif ($existingConnections.Count -gt 0) {
+    Write-Host "  [warn] circuit already has $($existingConnections.Count) gateway connection(s); this lab adds one more (limit 10)." -ForegroundColor Yellow
     $existingConnections | ForEach-Object { Write-Host "         - $($_.name)" }
 }
 else {
-    Write-Host "  [ok] no existing gateway connections - the single allowed slot is free." -ForegroundColor Green
+    Write-Host "  [ok] no existing gateway connections (limit 10)." -ForegroundColor Green
 }
 
 $result.azure = [ordered]@{

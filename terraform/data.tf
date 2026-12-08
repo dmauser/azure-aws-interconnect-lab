@@ -14,6 +14,10 @@ locals {
 
   creating_interconnect = var.interconnect_mode == "create"
 
+  # Speeds `aws interconnect list-environments` reports for the Azure
+  # environment. 500 is the free tier on both clouds; the rest are billed.
+  interconnect_bandwidths_mbps = [500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+
   # The rest of the config attaches to the interconnect through these two IDs
   # and never needs to know which mode produced them. one() is used instead of a
   # bare [0] so the unused branch collapses to null rather than erroring on an
@@ -134,10 +138,19 @@ resource "terraform_data" "guardrails" {
       error_message = "dx_gateway_id is required when interconnect_mode = \"existing\". Run scripts/01-discover.ps1 to find the Direct Connect Gateway bound to your interconnect, or set interconnect_mode = \"create\" to have Terraform build one."
     }
 
-    # Preview ceiling. Asking for anything else yields an opaque API rejection.
+    # The speeds AWS Interconnect - multicloud offers towards Azure. Anything
+    # else yields an opaque API rejection after the circuit already exists.
     precondition {
-      condition     = !local.creating_interconnect || var.interconnect_bandwidth_mbps == 1000
-      error_message = "Azure Multicloud Interconnect only offers 1 Gbps during preview, so interconnect_bandwidth_mbps must be 1000."
+      condition     = !local.creating_interconnect || contains(local.interconnect_bandwidths_mbps, var.interconnect_bandwidth_mbps)
+      error_message = "interconnect_bandwidth_mbps must be one of ${join(", ", local.interconnect_bandwidths_mbps)}."
+    }
+
+    # 500 Mbps is the free tier on both clouds. Every other speed is billed on
+    # BOTH sides (Azure ~USD 949/month for 1 Gbps Local in Zone 1, plus AWS
+    # hourly), so it needs an explicit opt-in rather than a typo in tfvars.
+    precondition {
+      condition     = !local.creating_interconnect || var.interconnect_bandwidth_mbps == 500 || var.allow_billed_interconnect_bandwidth
+      error_message = "interconnect_bandwidth_mbps = ${var.interconnect_bandwidth_mbps} is billed on both Azure and AWS; only 500 Mbps is free. Set allow_billed_interconnect_bandwidth = true to accept the charge."
     }
 
     # The probe subnet lives in the hub so it measures the interconnect rather

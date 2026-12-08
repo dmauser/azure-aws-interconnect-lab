@@ -543,7 +543,8 @@ Worth recording so it isn't re-litigated:
   to the interconnect. Reuse it; never try to create it.
 - **VGW over Transit Gateway** — DXGW→VGW association is free, a TGW attachment is ~$36/mo.
 - **Discovery before Terraform.** `01-discover.ps1` supplied the DXGW id, the circuit id
-  and the "zero existing gateway connections" check that the preview limit requires.
+  and the "zero existing gateway connections" check that the preview limit required (GA
+  raised it to 10; the check now fails only at 10 and warns above 0).
 
 
 ---

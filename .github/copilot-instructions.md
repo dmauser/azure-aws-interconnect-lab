@@ -8,7 +8,8 @@ for the topology and runbook before changing anything.
 
 This is **not** a Megaport/Equinix/partner-router ExpressRoute setup. The link is
 [AWS Interconnect – multicloud](https://docs.aws.amazon.com/interconnect/latest/userguide/what-is-interconnect.html)
-paired with [Azure Multicloud Interconnect (Preview)](https://learn.microsoft.com/azure/multicloud-interconnect/overview).
+paired with [Azure Multicloud Interconnect](https://learn.microsoft.com/azure/multicloud-interconnect/overview)
+(GA with AWS: Azure 2026-08-31, AWS 2026-11-17).
 
 - **There is no BGP session, VLAN tag, MD5 key, 169.254.x.x peering, or private VIF to
   configure.** AWS and Microsoft own the underlay. Do not add resources that try to.
@@ -16,12 +17,16 @@ paired with [Azure Multicloud Interconnect (Preview)](https://learn.microsoft.co
   from `attachPoint.directConnectGateway` in `aws interconnect list-connections`.
 - **On Azure the attach point is a normal ExpressRoute VNet gateway + ExpressRoute
   connection** to the circuit resource ID.
-- Preview limits: 1 Gbps only, **exactly one gateway connection per interconnect**, and a
-  constrained region set. The bandwidth ceiling is enforced as a `precondition` on
-  `terraform_data.guardrails`, not as a variable `validation` block — the only two
+- GA limits: up to **10 gateway connections per interconnect**, max **250 prefixes per
+  connection** (the connection drops above that), and a constrained region set.
+- **500 Mbps is the free tier on both clouds and the default.** AWS: one free local
+  (Tier 1) interconnect per AWS Region per CSP, not convertible to paid. Azure: USD 0
+  circuit at 500 Mbps, no egress meter. Every other speed is billed on both sides (Azure
+  ~USD 949/mo at 1 Gbps Local, Zone 1). Allowed speeds and the free-tier opt-out
+  (`allow_billed_interconnect_bandwidth`) are enforced as `precondition`s on
+  `terraform_data.guardrails`, not as variable `validation` blocks — the only two
   `validation` blocks in `variables.tf` are on `interconnect_mode` and
   `flow_log_retention_days`.
-- No Azure service or egress charge during preview.
 
 `docs/lessons-learned.md` is the post-mortem for everything that went wrong building this,
 ordered by time cost, and `docs/control-plane.md` shows what a healthy route dump looks
@@ -59,7 +64,8 @@ a subscription that can build VMs in the gateway region.
 | **Attachment** — this lab hooking onto that transport | `azurerm_virtual_network_gateway_connection.ergw`, `aws_dx_gateway_association.lab` | `var.create_interconnect` (bool, demo mode) |
 
 `interconnect_mode = "existing"` is the default and **must stay** the default: `create`
-provisions an AWS Interconnect port that is billed per port-hour.
+provisions new transport, and anything but the first 500 Mbps interconnect per AWS Region
+is billed.
 
 In `existing` mode the circuit and the interconnect live outside this repo. They are
 referenced **by ID through variables only** — never as managed resources, never via

@@ -183,7 +183,7 @@ changes when the probe is enabled.
 This is **not** a Megaport/Equinix cloud-router setup. It uses
 [AWS Interconnect – multicloud](https://docs.aws.amazon.com/interconnect/latest/userguide/what-is-interconnect.html)
 paired with
-[Azure Multicloud Interconnect (Preview)](https://learn.microsoft.com/azure/multicloud-interconnect/overview),
+[Azure Multicloud Interconnect](https://learn.microsoft.com/azure/multicloud-interconnect/overview),
 and the two cloud providers own everything in between.
 
 > [!IMPORTANT]
@@ -196,7 +196,8 @@ and the two cloud providers own everything in between.
 | **The underlay** | Owned by AWS and Microsoft — MACsec-encrypted, 4-link ECMP. The activation-key exchange between the clouds has already happened. |
 | **AWS attach point** | *Always* a Direct Connect Gateway. `aws interconnect list-connections` reports it as `attachPoint.directConnectGateway`. |
 | **Azure attach point** | A normal ExpressRoute gateway + connection. |
-| **Preview limit** | Exactly **one** gateway connection per interconnect. |
+| **GA limits** | Up to **10** gateway connections per interconnect; a connection goes down above **250** prefixes. |
+| **Free tier** | **500 Mbps** is free on both clouds — one local interconnect per AWS Region per CSP on AWS, a USD 0 circuit with no egress meter on Azure. The lab defaults to it. |
 
 ### Why hub/spoke instead of one VNet
 
@@ -323,8 +324,8 @@ There is no `03-` — the numbering gap is deliberate.
 >
 > **Don't have them yet?** Terraform can build both, Azure-first, with
 > `interconnect_mode = "create"`. Then you only need items 1, 2 and 5 — but read the
-> [billing warning](#where-the-interconnect-comes-from) first, because the AWS side is
-> charged per port-hour.
+> [billing note](#where-the-interconnect-comes-from) first. The default 500 Mbps is free
+> on both clouds; every other speed is billed on both.
 
 Two more things, both handled for you:
 
@@ -334,11 +335,11 @@ Two more things, both handled for you:
   NSG and the AWS security group. Override with `my_public_ip` if detection is wrong (VPN,
   CGNAT, split tunnel).
 
-> [!WARNING]
-> **Azure MCI is in preview and allows exactly one gateway connection per interconnect.**
-> If your circuit already has a connection, this lab cannot attach to it — delete the
-> existing connection first, or use a different circuit. `scripts/01-discover.ps1` checks
-> this explicitly.
+> [!NOTE]
+> **Azure MCI allows up to 10 gateway connections per interconnect at GA** (it was exactly
+> one in preview), and each connection goes down if it carries more than 250 prefixes.
+> `scripts/01-discover.ps1` and `scripts/00-configure` count existing connections and
+> warn before this lab adds another.
 
 ### Tooling
 
@@ -383,7 +384,8 @@ Then pass `-AwsProfile <name>` / set `aws_profile` if you used a different name.
 | AWS `t4g.nano` + 8 GB gp3 | ~4 |
 | AWS public IPv4 | ~4 |
 | AWS VGW / DXGW / DXGW association | **0** |
-| Azure MCI circuit + egress | **0** (free during preview) |
+| Azure MCI circuit + egress at **500 Mbps** | **0** (free tier; 1 Gbps Local is ~949) |
+| AWS Interconnect at **500 Mbps** | **0** (free tier, one per AWS Region per CSP) |
 | Azure Container Instances `ci-mcilab-probe` — 0.5 vCPU / 0.5 GB, **always-on** | ~16 |
 | Azure Monitor workbook (interconnect dashboard) | **0** |
 | **Total** | **~177** |
@@ -453,7 +455,7 @@ pwsh scripts/00-configure.ps1          # bash: ./scripts/00-configure.sh
 ```powershell
 # Non-interactive
 pwsh scripts/00-configure.ps1 -InterconnectMode existing -NonInteractive
-pwsh scripts/00-configure.ps1 -InterconnectMode create              # billed, see below
+pwsh scripts/00-configure.ps1 -InterconnectMode create              # 500 Mbps free tier, see below
 
 # Or step by step
 pwsh scripts/00-prereqs.ps1     # tooling + sign-in
@@ -881,22 +883,36 @@ aws_dx_gateway.lab             where it lands
 > Full detail in [lesson 10](docs/lessons-learned.md).
 
 > [!WARNING]
-> **Treat `create` as chargeable.** Azure MCI carries no Azure service or egress charge
-> during preview, but an **AWS Interconnect connection is a billable port** in the general
-> case. `scripts/00-configure` makes you confirm this explicitly before it will write
+> **`create` defaults to the 500 Mbps free tier — keep it there.**
+>
+> | Side | 500 Mbps | 1 Gbps and up |
+> |---|---|---|
+> | AWS | **$0** — one free local (Tier 1) interconnect per AWS Region per CSP that is GA with AWS | Billed hourly |
+> | Azure | **$0/month**, Local or Premium, and no egress meter | Billed monthly — 1 Gbps Local is ~USD 949 in Zone 1 |
+>
+> Any speed other than 500 fails at `plan` unless you also set
+> `allow_billed_interconnect_bandwidth = true`. Three traps:
+>
+> - **Only the first one is free.** A second 500 Mbps interconnect to Azure in the same
+>   AWS Region is billed on the AWS side.
+> - **Free tier cannot be converted to paid.** AWS will not resize a free interconnect;
+>   moving to 1 Gbps means rebuilding the pair.
+> - **500 Mbps may be quota-gated on Azure.** AWS warns that the speed "could be subject to
+>   quotas on the other CSP". At the time of writing, Azure's `expressRouteServiceProviders`
+>   list for `AWS` still only advertised `1Gbps`, while the Azure price sheet and AWS's
+>   `list-environments` both offer 500 Mbps. If the circuit `PUT` rejects 500, create the
+>   pair AWS-first from the AWS console's **Free Tier** flow, redeem the key on Azure, and
+>   point `existing` mode at the result.
+>
+> `scripts/00-configure` still makes you confirm explicitly before it will write
 > `interconnect_mode = "create"`.
 >
-> <details><summary>What was actually measured on this lab</summary>
+> <details><summary>What was measured during preview</summary>
 >
-> At the time of writing the AWS Pricing API has **no Azure entry at all** for
-> `AWSInterconnect` in `us-east-1` — only `GCP`, `OCI` and last-mile metros, where
-> `1G-Tier1` lists at **$1.37/hr (~$1,000/mo)**. Cost Explorer over a 30-day window with a
-> 1 Gbps Azure interconnect in `available` state showed **$0.00** billed against the
-> service.
->
-> So in practice the bill for this lab is the **Azure** side — the ExpressRoute gateway is
-> ~85% of it. That is an observation about a preview, **not** a pricing commitment: check
-> your own Cost Explorer before leaving `create` mode running.
+> During preview the AWS Pricing API had **no Azure entry at all** for `AWSInterconnect`
+> in `us-east-1`, and Cost Explorer over a 30-day window with a 1 Gbps Azure interconnect
+> in `available` state showed **$0.00** billed against the service. That 1 Gbps preview
+> pricing ended at GA: AWS removed all preview 1 Gbps connections ahead of launch.
 >
 > </details>
 
@@ -1020,5 +1036,6 @@ by itself.
 ### External references
 
 - [AWS Interconnect – multicloud](https://docs.aws.amazon.com/interconnect/latest/userguide/what-is-interconnect.html)
-- [Azure Multicloud Interconnect (Preview)](https://learn.microsoft.com/azure/multicloud-interconnect/overview)
+- [Azure Multicloud Interconnect](https://learn.microsoft.com/azure/multicloud-interconnect/overview)
+- [AWS Interconnect – multicloud Free Tier](https://docs.aws.amazon.com/interconnect/latest/userguide/getting-started-multicloud.html#create-free-tier-interconnect)
 - [Azure MCI availability and limits](https://learn.microsoft.com/azure/multicloud-interconnect/availability-limits)

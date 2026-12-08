@@ -26,8 +26,8 @@
         -AwsProfile mcilab -Prefix mcilab -NonInteractive
 
 .EXAMPLE
-    # interconnect_mode = "create" provisions an AWS interconnect that bills per
-    # port-hour, so non-interactive runs need -Force as the billing confirmation.
+    # interconnect_mode = "create" provisions a new interconnect pair (500 Mbps,
+    # free tier by default), so non-interactive runs need -Force as confirmation.
     pwsh scripts/00-configure.ps1 -InterconnectMode create -NonInteractive -Force
 #>
 [CmdletBinding()]
@@ -44,7 +44,7 @@ param(
 
     # Where the interconnect itself comes from.
     #   existing - bring your own circuit + AWS interconnect (default, free)
-    #   create   - Terraform builds the pair (provisions a BILLED AWS port)
+    #   create   - Terraform builds the pair (500 Mbps free tier by default)
     # Left empty to prompt based on what discovery actually finds.
     [ValidateSet('', 'existing', 'create')]
     [string]$InterconnectMode = '',
@@ -344,8 +344,8 @@ if ($InterconnectMode -eq 'create') {
     # to the AWS charge with their eyes open.
     ##########################################################################
     Write-Warn 'interconnect_mode = "create": Terraform will build a NEW interconnect pair.'
-    Write-Info 'Azure Multicloud Interconnect carries no Azure service or egress charge in preview,'
-    Write-Info 'but the AWS Interconnect connection is BILLED PER PORT-HOUR at 1 Gbps.'
+    Write-Info 'It is built at 500 Mbps, the free tier on both clouds. AWS gives ONE free'
+    Write-Info '500 Mbps interconnect per AWS Region per CSP; a second one to Azure is BILLED.'
     Write-Info 'Destroying the lab removes both sides again.'
     Write-Warn 'Expect TWO applies. The circuit and the AWS interconnect build in seconds, but'
     Write-Info 'the two providers then take ~15 minutes to pair. The first apply stops on a'
@@ -355,12 +355,12 @@ if ($InterconnectMode -eq 'create') {
 
     if ($NonInteractive) {
         if (-not $Force) {
-            throw 'interconnect_mode = "create" provisions a billed AWS interconnect; re-run with -Force to confirm in -NonInteractive mode'
+            throw 'interconnect_mode = "create" provisions a new AWS interconnect; re-run with -Force to confirm in -NonInteractive mode'
         }
-        Write-Info '-Force supplied; proceeding with billed AWS interconnect creation'
+        Write-Info '-Force supplied; proceeding with AWS interconnect creation'
     }
     else {
-        $confirm = Read-Default -Prompt '  Understood - provision a billed AWS interconnect? (y/n)' -Default 'n'
+        $confirm = Read-Default -Prompt '  Understood - provision a new AWS interconnect? (y/n)' -Default 'n'
         if ($confirm -notmatch '^(y|yes)$') {
             throw 'Aborted - re-run and choose "existing" to attach to a circuit you already own.'
         }
@@ -392,15 +392,25 @@ else {
         Write-Bad "circuit is '$($circuit.serviceProviderProvisioningState)', expected 'Provisioned'"
     }
 
-    # Multicloud Interconnect preview allows exactly ONE gateway connection.
+    # Only 500 Mbps is free; anything faster is billed on both clouds.
+    $bw = $circuit.serviceProviderProperties.bandwidthInMbps
+    if ($bw -and [int]$bw -ne 500) {
+        Write-Warn "circuit is $bw Mbps - billed on Azure and AWS; only 500 Mbps is free tier"
+    }
+
+    # Multicloud Interconnect allows up to 10 gateway connections at GA.
     $existing = @()
     foreach ($p in $circuit.peerings) { if ($p.connections) { $existing += $p.connections } }
-    if ($existing.Count -gt 0) {
-        Write-Bad "circuit already has $($existing.Count) gateway connection(s); the limit is 1"
+    if ($existing.Count -ge 10) {
+        Write-Bad "circuit already has $($existing.Count) gateway connection(s); the limit is 10"
+        $existing | ForEach-Object { Write-Info "existing: $($_.name)" }
+    }
+    elseif ($existing.Count -gt 0) {
+        Write-Warn "circuit already has $($existing.Count) gateway connection(s); this lab adds one more (limit 10)"
         $existing | ForEach-Object { Write-Info "existing: $($_.name)" }
     }
     else {
-        Write-Ok 'the single allowed gateway-connection slot is free'
+        Write-Ok 'no existing gateway connections (limit 10)'
     }
 }
 
@@ -603,7 +613,7 @@ $lines = @(
 if ($InterconnectMode -eq 'create') {
     $lines += @(
         '# Terraform creates BOTH sides of the pair and destroys them on teardown.'
-        '# The AWS interconnect connection is billed per port-hour.'
+        '# 500 Mbps by default - free tier on both clouds.'
         "interconnect_peering_location = `"$PeeringLocation`""
     )
 }
