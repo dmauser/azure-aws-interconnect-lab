@@ -88,7 +88,7 @@ needs an `AzurePrivatePeering`, and a MultiCloud circuit has none, so it fails w
 `ExpressRouteBgpPeeringNotFound`. The blade calls a circuit-level action instead:
 
 ```text
-POST {circuitId}/routeTable?api-version=2025-09-01    body: {}
+POST {circuitId}/routeTable?api-version=2026-05-01    body: {}
 -> 202 + Location header; poll Location until 200 {"value":[{"network","nextHop"}]}
 ```
 

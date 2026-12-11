@@ -228,7 +228,7 @@ try {
         $token = az account get-access-token --subscription $AzureSubscription --query accessToken -o tsv 2>$null
         if (-not $token) { throw 'could not get an ARM access token.' }
         $hdr = @{ Authorization = "Bearer $token" }
-        $uri = "https://management.azure.com$circuitId/routeTable?api-version=2025-09-01"
+        $uri = "https://management.azure.com$circuitId/routeTable?api-version=2026-05-01"
         $seen = [ordered]@{}
         foreach ($i in 1..6) {
             $r = Invoke-WebRequest -Method Post -Uri $uri -Headers $hdr -ContentType 'application/json' -Body '{}' -SkipHttpErrorCheck

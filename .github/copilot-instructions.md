@@ -191,9 +191,11 @@ orphans with `terraform import`, then `plan -out=tfplan` and apply *that file*.
   and `aws-login.ps1` are PowerShell-only by design. The bash twins need `jq`.
 - **AWS CLI uses `--output json`. `-o json` is Azure-CLI-only** and fails with
   `Unknown options: -o, json`. This has bitten this repo before — check every new call site.
-- **Every resource name derives from `var.prefix`** (`mcilab`). If you change it, update the
-  hardcoded `rg-mcilab-azure` / `ergw-mcilab` / `rt-mcilab-vm` strings in
-  `scripts/02-verify.ps1` and `scripts/99-destroy.ps1`.
+- **Every resource name derives from `var.prefix`** (`mcilab`). The Azure resource group
+  defaults to `rg-<prefix>-aws` (`rg-mcilab-aws`); labs built before that default used
+  `rg-mcilab-azure` and must pin it via `azure_resource_group_name` in `terraform.tfvars`,
+  or the next apply replaces the whole group including the ER gateway. Scripts read names
+  from `terraform output -json resource_names`, so a rename needs no script change.
 - **Cost minimisation is a hard requirement**, not a nice-to-have. Before adding any
   resource, check it against the cost table in `README.md`. Specifically: VGW not Transit
   Gateway, ER gateway `Standard` not `ErGw1Az`, public IPs not Bastion/SSM endpoints,

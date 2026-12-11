@@ -559,7 +559,7 @@ Get-Circuit-Routes() {
     token=$(az account get-access-token --subscription "$AZURE_SUBSCRIPTION" \
         --query accessToken -o tsv 2>/dev/null | tr -d '\r') || true
     [[ -n "$token" ]] || { echo 'could not get an ARM access token.'; return 1; }
-    uri="https://management.azure.com${circuit_id}/routeTable?api-version=2025-09-01"
+    uri="https://management.azure.com${circuit_id}/routeTable?api-version=2026-05-01"
     headers=$(mktemp)
     for i in 1 2 3 4 5 6; do
         status=$(curl -sS -o /dev/null -D "$headers" -w '%{http_code}' -X POST \

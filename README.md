@@ -951,7 +951,8 @@ Neither mainstream provider can do this on its own:
 > `azure_mci_api_version` must stay at **`2025-09-01` or later**. On `2025-05-01` and
 > earlier the circuit's `activationKey` property is *not returned at all* — not empty, not
 > an error, simply absent. The AWS side would be handed a null key and the pairing would
-> fail with nothing obvious to point at.
+> fail with nothing obvious to point at. The default is `2026-05-01`, verified against the
+> live lab to return the key and the circuit `routeTable`, with no Terraform diff.
 
 </details>
 
