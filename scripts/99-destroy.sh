@@ -155,17 +155,35 @@ if [[ -n "$tf_json" ]] && jq -e 'has("resource_names") and (.resource_names.valu
         AZURE_SUBSCRIPTION=$(jq -r '.azure_subscription_id.value // empty' <<<"$tf_json")
     fi
 else
-    Write-Warn 'No Terraform outputs found - falling back to prefix-based names.'
-    prefix=$(Read-Required 'Resource name prefix (e.g. mcilab)')
-    read -r -p "Azure resource group (default rg-$prefix-aws): " rg
-    rg=${rg:-rg-$prefix-aws}
-    vgw_name="vgw-$prefix"
-    interconnect_mode='existing'
-    if [[ -z "$AWS_PROFILE" ]]; then
-        AWS_PROFILE=$(Read-Required 'AWS profile')
+    # Outputs vanish once a partial destroy has removed the resources they read
+    # (e.g. the create-mode circuit race below), so a re-run lands here. The
+    # variables still resolve from terraform.tfvars, so try them before prompting.
+    tf_vars=$(cd "$TF_DIR" && echo 'jsonencode({prefix = var.prefix, rg = coalesce(var.azure_resource_group_name, "rg-${var.prefix}-aws"), mode = var.interconnect_mode, sub = var.azure_subscription_id, aws = var.aws_profile})' \
+        | terraform console 2>/dev/null | jq -r 'fromjson? // empty' 2>/dev/null || true)
+    if [[ -n "$tf_vars" ]] && jq -e '.prefix' >/dev/null 2>&1 <<<"$tf_vars"; then
+        Write-Warn 'No Terraform outputs found - using names from terraform.tfvars.'
+        prefix=$(jq -r '.prefix' <<<"$tf_vars")
+        rg=$(jq -r '.rg' <<<"$tf_vars")
+        interconnect_mode=$(jq -r '.mode // "existing"' <<<"$tf_vars")
+        [[ -z "$AWS_PROFILE" ]] && AWS_PROFILE=$(jq -r '.aws // empty' <<<"$tf_vars")
+        [[ -z "$AZURE_SUBSCRIPTION" ]] && AZURE_SUBSCRIPTION=$(jq -r '.sub // empty' <<<"$tf_vars")
+    else
+        Write-Warn 'No Terraform outputs found - falling back to prefix-based names.'
+        prefix=$(Read-Required 'Resource name prefix (e.g. mcilab)')
+        read -r -p "Azure resource group (default rg-$prefix-aws): " rg
+        rg=${rg:-rg-$prefix-aws}
+        interconnect_mode='existing'
+        if [[ -z "$AWS_PROFILE" ]]; then
+            AWS_PROFILE=$(Read-Required 'AWS profile')
+        fi
+        if [[ -z "$AZURE_SUBSCRIPTION" ]]; then
+            AZURE_SUBSCRIPTION=$(Read-Required 'Azure subscription id')
+        fi
     fi
-    if [[ -z "$AZURE_SUBSCRIPTION" ]]; then
-        AZURE_SUBSCRIPTION=$(Read-Required 'Azure subscription id')
+    vgw_name="vgw-$prefix"
+    if [[ -z "$prefix" || -z "$AZURE_SUBSCRIPTION" ]]; then
+        Write-Bad 'Prefix or Azure subscription is empty - refusing to verify against guessed names.'
+        exit 2
     fi
 fi
 
@@ -257,9 +275,10 @@ if [[ "$interconnect_mode" == 'create' ]]; then
             printf '%s         deprovisioning the circuit, so the circuit delete can lose that race%s\n' "$C_YELLOW" "$C_RESET"
             printf '%s         and fail with ConflictError "operation already in progress".%s\n' "$C_YELLOW" "$C_RESET"
             printf '%s         This is expected - create mode needs two destroys, like two applies.%s\n' "$C_YELLOW" "$C_RESET"
-            printf '%s         Wait until serviceProviderProvisioningState reads DeProvisioned:%s\n' "$C_YELLOW" "$C_RESET"
-            printf '%s           az network express-route show -g %s -n <name> --subscription %s --query serviceProviderProvisioningState -o tsv%s\n' "$C_YELLOW" "$rg" "$AZURE_SUBSCRIPTION" "$C_RESET"
-            printf '%s         then re-run this script. No manual cleanup is needed.%s\n' "$C_YELLOW" "$C_RESET"
+            printf '%s         Azure can keep the circuit locked for ~25 min after AWS deletes its side%s\n' "$C_YELLOW" "$C_RESET"
+            printf '%s         (serviceProviderProvisioningState NotProvisioned, provisioningState Failed).%s\n' "$C_YELLOW" "$C_RESET"
+            printf '%s         Re-run this script every few minutes until the delete stops returning ConflictError.%s\n' "$C_YELLOW" "$C_RESET"
+            printf '%s         It reads names from terraform.tfvars once outputs are gone. No manual cleanup is needed.%s\n' "$C_YELLOW" "$C_RESET"
             exit 1
         fi
     fi

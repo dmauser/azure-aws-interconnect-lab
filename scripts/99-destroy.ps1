@@ -45,15 +45,35 @@ if ($tf -and $tf.resource_names) {
     if (-not $AzureSubscription) { $AzureSubscription = $tf.azure_subscription_id.value }
 }
 else {
-    Write-Host 'No Terraform outputs found - falling back to prefix-based names.' -ForegroundColor Yellow
-    $prefix           = Read-Host 'Resource name prefix (e.g. mcilab)'
-    $rg               = Read-Host "Azure resource group (default rg-$prefix-aws)"
-    if (-not $rg) { $rg = "rg-$prefix-aws" }
-    $vgwName          = "vgw-$prefix"
-    $probeGroup       = "ci-$prefix-probe"
-    $interconnectMode = 'existing'
-    if (-not $AwsProfile)        { $AwsProfile        = Read-Host 'AWS profile' }
-    if (-not $AzureSubscription) { $AzureSubscription = Read-Host 'Azure subscription id' }
+    # Outputs vanish once a partial destroy has removed the resources they read
+    # (e.g. the create-mode circuit race below), so a re-run lands here. The
+    # variables still resolve from terraform.tfvars, so try them before prompting.
+    $expr = 'jsonencode({prefix = var.prefix, rg = coalesce(var.azure_resource_group_name, "rg-${var.prefix}-aws"), mode = var.interconnect_mode, sub = var.azure_subscription_id, aws = var.aws_profile})'
+    $vars = $null
+    try { $vars = $expr | terraform -chdir="$tfDir" console 2>$null | ConvertFrom-Json | ConvertFrom-Json } catch { $vars = $null }
+    if ($vars -and $vars.prefix) {
+        Write-Host 'No Terraform outputs found - using names from terraform.tfvars.' -ForegroundColor Yellow
+        $prefix           = $vars.prefix
+        $rg               = $vars.rg
+        $interconnectMode = $vars.mode
+        if (-not $AwsProfile)        { $AwsProfile        = $vars.aws }
+        if (-not $AzureSubscription) { $AzureSubscription = $vars.sub }
+    }
+    else {
+        Write-Host 'No Terraform outputs found - falling back to prefix-based names.' -ForegroundColor Yellow
+        $prefix           = Read-Host 'Resource name prefix (e.g. mcilab)'
+        $rg               = Read-Host "Azure resource group (default rg-$prefix-aws)"
+        if (-not $rg) { $rg = "rg-$prefix-aws" }
+        $interconnectMode = 'existing'
+        if (-not $AwsProfile)        { $AwsProfile        = Read-Host 'AWS profile' }
+        if (-not $AzureSubscription) { $AzureSubscription = Read-Host 'Azure subscription id' }
+    }
+    $vgwName    = "vgw-$prefix"
+    $probeGroup = "ci-$prefix-probe"
+    if (-not $prefix -or -not $AzureSubscription) {
+        Write-Host 'Prefix or Azure subscription is empty - refusing to verify against guessed names.' -ForegroundColor Red
+        exit 2
+    }
 }
 
 if (-not $Force) {
@@ -129,9 +149,10 @@ if ($interconnectMode -eq 'create') {
             Write-Host '         deprovisioning the circuit, so the circuit delete can lose that race' -ForegroundColor Yellow
             Write-Host '         and fail with ConflictError "operation already in progress".' -ForegroundColor Yellow
             Write-Host '         This is expected - create mode needs two destroys, like two applies.' -ForegroundColor Yellow
-            Write-Host '         Wait until serviceProviderProvisioningState reads DeProvisioned:' -ForegroundColor Yellow
-            Write-Host "           az network express-route show -g $rg -n <name> --subscription $AzureSubscription --query serviceProviderProvisioningState -o tsv" -ForegroundColor Yellow
-            Write-Host '         then re-run this script. No manual cleanup is needed.' -ForegroundColor Yellow
+            Write-Host '         Azure can keep the circuit locked for ~25 min after AWS deletes its side' -ForegroundColor Yellow
+            Write-Host '         (serviceProviderProvisioningState NotProvisioned, provisioningState Failed).' -ForegroundColor Yellow
+            Write-Host '         Re-run this script every few minutes until the delete stops returning ConflictError.' -ForegroundColor Yellow
+            Write-Host '         It reads names from terraform.tfvars once outputs are gone. No manual cleanup is needed.' -ForegroundColor Yellow
             exit 1
         }
     }
