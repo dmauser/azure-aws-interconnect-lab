@@ -68,7 +68,7 @@ pwsh scripts/99-destroy.ps1       # when you are done - most of the cost is hour
 
 Two Linux VMs — one in each cloud — talk to each other over **private addresses only**,
 with no VPN, no public hops, and no BGP to configure. Terraform builds both landing zones
-and attaches them to the provider-managed interconnect; four commands take you from an
+and attaches them to the multicloud-managed interconnect; four commands take you from an
 empty subscription to a verified end-to-end path.
 
 | I want to… | Go to |
@@ -93,7 +93,7 @@ empty subscription to a verified end-to-end path.
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/az-aws-interconnect-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/az-aws-interconnect.svg">
-    <img src="docs/az-aws-interconnect.svg" alt="Azure to AWS Multicloud Interconnect — end-to-end path: an Azure spoke VNet peers to a hub VNet holding an ExpressRoute gateway, which connects over a provider-managed interconnect to an AWS Direct Connect gateway, a virtual private gateway, and finally the AWS VPC. A dashed measurement plane shows a Container Instances prober in the hub and the spoke VM both probing the AWS private IP and reporting to a collector on the VM." width="100%">
+    <img src="docs/az-aws-interconnect.svg" alt="Azure to AWS Multicloud Interconnect — end-to-end path: an Azure spoke VNet peers to a hub VNet holding an ExpressRoute gateway, which connects over a multicloud-managed interconnect (jointly run by Azure and AWS: two physically separate edge locations, each with two MACsec links between Microsoft Enterprise Edge and AWS edge routers) to an AWS Direct Connect gateway, a virtual private gateway, and finally the AWS VPC. A dashed measurement plane shows a Container Instances prober in the hub and the spoke VM both probing the AWS private IP and reporting to a collector on the VM." width="100%">
   </picture>
 </p>
 
@@ -136,7 +136,7 @@ flowchart TB
         AZSEC["nsg-mcilab-vm<br/>SSH from operator /32<br/>any from 10.200.0.0/16"]:::net
     end
 
-    subgraph EDGE["🔗 Provider-managed interconnect · existing, or built by Terraform"]
+    subgraph EDGE["🔗 Multicloud-managed interconnect · existing, or built by Terraform"]
         direction TB
         CKT["<b>Multicloud Interconnect circuit</b><br/>tier MultiCloud · peering location useast · azapi"]:::fabric
         ICX["<b>AWS Interconnect - multicloud</b><br/>mcc-… · awscc"]:::fabric

@@ -1,5 +1,5 @@
 ##############################################################################
-# Provider-managed interconnect (interconnect_mode = "create" only)
+# Multicloud-managed interconnect (interconnect_mode = "create" only)
 #
 # Creates the transport itself: the Azure Multicloud Interconnect circuit and
 # the paired AWS Interconnect connection. Everything here is count-gated, so
