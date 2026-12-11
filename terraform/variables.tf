@@ -20,7 +20,7 @@ variable "tags" {
 
 variable "interconnect_mode" {
   description = <<-EOT
-    Where the provider-managed interconnect itself comes from. This is a
+    Where the multicloud-managed interconnect itself comes from. This is a
     DIFFERENT layer from create_interconnect, and the distinction matters:
 
       interconnect_mode   - who owns the CIRCUIT PAIR (Azure MCI circuit +

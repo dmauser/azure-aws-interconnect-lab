@@ -1,5 +1,5 @@
 ##############################################################################
-# Provider-managed interconnect (interconnect_mode = "create" only)
+# Multicloud-managed interconnect (interconnect_mode = "create" only)
 #
 # Creates the transport itself: the Azure Multicloud Interconnect circuit and
 # the paired AWS Interconnect connection. Everything here is count-gated, so
@@ -116,6 +116,15 @@ resource "aws_dx_gateway" "lab" {
 # The AWS side of the pair. hashicorp/aws has no resource for AWS Interconnect -
 # multicloud, so this comes from awscc (Cloud Control's
 # AWS::Interconnect::Connection).
+#
+# At 500 Mbps AWS redeems the key as a free-tier connection, and that redeem can
+# fail transiently with "Unable to create free trial connection. Your account's
+# billing information could not be verified." Cloud Control fails it within
+# seconds, but the error only surfaces when the whole apply ends. Recover with a
+# targeted, saved plan on this resource -- see the README create-mode warning.
+#
+# Never inspect this resource with `aws cloudcontrol get-resource`: it returns
+# ActivationKey in plaintext. Use `aws interconnect list-connections`.
 resource "awscc_interconnect_connection" "lab" {
   count = var.interconnect_mode == "create" ? 1 : 0
 
