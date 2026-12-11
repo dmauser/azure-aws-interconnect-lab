@@ -319,10 +319,10 @@ locals {
       [for q in local.wb_log_queries : local.wb_log_item[q.name]],
       [local.wb_section.control],
       [for m in local.wb_gateway_metrics : local.wb_metric_item[m.name]],
-      [for i in concat(
+      local.dashboard_traffic ? concat(
         [local.wb_section.traffic],
-        [for q in local.wb_traffic_queries : local.wb_log_item[q.name]],
-      ) : i if local.dashboard_traffic],
+        [for q in local.wb_traffic_queries : local.wb_log_item[q.name] if local.dashboard_traffic],
+      ) : [],
     )
     isLocked            = false
     fallbackResourceIds = [lower(coalesce(one(azurerm_log_analytics_workspace.lab[*].id), "none"))]
