@@ -40,10 +40,13 @@ variable "interconnect_mode" {
         3. awscc_interconnect_connection redeems that activation key, which is
            what actually pairs the two clouds.
 
-    COST WARNING: "create" is not free. Azure MCI carries no Azure service or
-    egress charge during preview, but the AWS Interconnect connection is billed
-    per port-hour at the requested bandwidth. "existing" stays the default so a
-    first `terraform apply` can never quietly provision a billed 1 Gbps port.
+    COST: "create" builds a 500 Mbps pair by default, which is the free tier on
+    both clouds -- one free local 500 Mbps interconnect per AWS Region per CSP
+    on AWS, and a USD 0 Local/Premium 500 Mbps circuit (with no egress meter)
+    on Azure. Any other speed is billed on BOTH sides and needs
+    allow_billed_interconnect_bandwidth = true. A second 500 Mbps interconnect
+    to Azure in the same AWS Region is NOT free on the AWS side. "existing"
+    stays the default so a first `terraform apply` never creates transport.
   EOT
   type        = string
   default     = "existing"
@@ -139,7 +142,7 @@ variable "express_route_circuit_id" {
   description = <<-EOT
     Resource ID of an EXISTING Azure Multicloud Interconnect circuit.
     Passed as a plain string rather than looked up with a data source because
-    the MultiCloud SKU tier is a preview construct.
+    azurerm's circuit schema rejects the MultiCloud SKU tier.
 
     REQUIRED when interconnect_mode = "existing"; this lab then never creates or
     destroys the circuit. IGNORED when interconnect_mode = "create", where the
@@ -274,12 +277,27 @@ variable "dx_gateway_id" {
 
 variable "interconnect_bandwidth_mbps" {
   description = <<-EOT
-    Bandwidth of the interconnect pair, in Mbps. Azure Multicloud Interconnect
-    offers 1 Gbps only during preview, so 1000 is the sole safe value today.
-    Billed on the AWS side. Only used when interconnect_mode = "create".
+    Bandwidth of the interconnect pair, in Mbps. Only used when
+    interconnect_mode = "create".
+
+    500 (default) is the free tier on both clouds. 1000-100000 are billed on
+    both sides -- Azure alone is ~USD 949/month for 1 Gbps Local in Zone 1 --
+    and require allow_billed_interconnect_bandwidth = true.
+
+    AWS states free-tier interconnects cannot be converted to a paid speed, so
+    moving off 500 later means rebuilding the pair, not resizing it.
   EOT
   type        = number
-  default     = 1000
+  default     = 500
+}
+
+variable "allow_billed_interconnect_bandwidth" {
+  description = <<-EOT
+    Explicit opt-in for any interconnect_bandwidth_mbps other than the free 500.
+    Left false, a non-500 speed fails at plan time before anything is billed.
+  EOT
+  type        = bool
+  default     = false
 }
 
 variable "interconnect_peering_location" {

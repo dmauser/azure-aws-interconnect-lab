@@ -210,9 +210,9 @@ resource "azurerm_virtual_network_gateway" "ergw" {
   }
 }
 
-# Azure Multicloud Interconnect preview allows exactly ONE gateway connection
-# per interconnect. If this fails with a conflict, another VNet is already
-# attached to ER-AWS-Lab.
+# Azure Multicloud Interconnect allows up to 10 gateway connections per
+# interconnect at GA (it was exactly one in preview), and each connection goes
+# down if it carries more than 250 prefixes.
 resource "azurerm_virtual_network_gateway_connection" "ergw" {
   count = var.create_interconnect ? 1 : 0
 

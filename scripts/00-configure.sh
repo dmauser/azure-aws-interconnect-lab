@@ -33,7 +33,7 @@ VM_SIZE='Standard_B1s'
 
 # Where the interconnect itself comes from.
 #   existing - bring your own circuit + AWS interconnect (default, free)
-#   create   - Terraform builds the pair (provisions a BILLED AWS port)
+#   create   - Terraform builds the pair (500 Mbps free tier by default)
 # Left empty to prompt based on what discovery actually finds.
 INTERCONNECT_MODE=''
 
@@ -581,8 +581,8 @@ if [[ "$INTERCONNECT_MODE" == 'create' ]]; then
     # to the AWS charge with their eyes open.
     ##########################################################################
     Write-Warn 'interconnect_mode = "create": Terraform will build a NEW interconnect pair.'
-    Write-Info 'Azure Multicloud Interconnect carries no Azure service or egress charge in preview,'
-    Write-Info 'but the AWS Interconnect connection is BILLED PER PORT-HOUR at 1 Gbps.'
+    Write-Info 'It is built at 500 Mbps, the free tier on both clouds. AWS gives ONE free'
+    Write-Info '500 Mbps interconnect per AWS Region per CSP; a second one to Azure is BILLED.'
     Write-Info 'Destroying the lab removes both sides again.'
     Write-Warn 'Expect TWO applies. The circuit and the AWS interconnect build in seconds, but'
     Write-Info 'the two providers then take ~15 minutes to pair. The first apply stops on a'
@@ -592,12 +592,12 @@ if [[ "$INTERCONNECT_MODE" == 'create' ]]; then
 
     if [[ "$NON_INTERACTIVE" == true ]]; then
         if [[ "$FORCE" != true ]]; then
-            Write-Bad 'interconnect_mode = "create" provisions a billed AWS interconnect; re-run with --force to confirm in --non-interactive mode'
+            Write-Bad 'interconnect_mode = "create" provisions a new AWS interconnect; re-run with --force to confirm in --non-interactive mode'
             Assert-Clean 'Interconnect discovery'
         fi
-        Write-Info '--force supplied; proceeding with billed AWS interconnect creation'
+        Write-Info '--force supplied; proceeding with AWS interconnect creation'
     else
-        confirm=$(Read-Default '  Understood - provision a billed AWS interconnect? (y/n)' 'n')
+        confirm=$(Read-Default '  Understood - provision a new AWS interconnect? (y/n)' 'n')
         if [[ ! "$confirm" =~ ^([yY]|[yY][eE][sS])$ ]]; then
             printf '%sAborted - re-run and choose "existing" to attach to a circuit you already own.%s\n' "$C_RED" "$C_RESET" >&2
             exit 1
@@ -632,17 +632,27 @@ else
         Write-Bad "circuit is '$circuit_state', expected 'Provisioned'"
     fi
 
-    # Multicloud Interconnect preview allows exactly ONE gateway connection.
+    # Only 500 Mbps is free; anything faster is billed on both clouds.
+    circuit_bw=$(jq -r '.serviceProviderProperties.bandwidthInMbps // empty' <<<"$circuit_json")
+    if [[ -n "$circuit_bw" && "$circuit_bw" != '500' ]]; then
+        Write-Warn "circuit is $circuit_bw Mbps - billed on Azure and AWS; only 500 Mbps is free tier"
+    fi
+
+    # Multicloud Interconnect allows up to 10 gateway connections at GA.
     existing_json=$(jq '[.peerings[]? | .connections[]?]' <<<"$circuit_json")
     existing_count=$(jq 'length' <<<"$existing_json")
     if ((existing_count > 0)); then
-        Write-Bad "circuit already has $existing_count gateway connection(s); the limit is 1"
+        if ((existing_count >= 10)); then
+            Write-Bad "circuit already has $existing_count gateway connection(s); the limit is 10"
+        else
+            Write-Warn "circuit already has $existing_count gateway connection(s); this lab adds one more (limit 10)"
+        fi
         for ((i = 0; i < existing_count; i++)); do
             existing_name=$(jq -r ".[$i].name // empty" <<<"$existing_json")
             Write-Info "existing: $existing_name"
         done
     else
-        Write-Ok 'the single allowed gateway-connection slot is free'
+        Write-Ok 'no existing gateway connections (limit 10)'
     fi
 fi
 
@@ -869,7 +879,7 @@ generated_at=$(date '+%Y-%m-%d %H:%M:%S')
 
     if [[ "$INTERCONNECT_MODE" == 'create' ]]; then
         printf '# Terraform creates BOTH sides of the pair and destroys them on teardown.\n'
-        printf '# The AWS interconnect connection is billed per port-hour.\n'
+        printf '# 500 Mbps by default - free tier on both clouds.\n'
         printf 'interconnect_peering_location = "%s"\n' "$PEERING_LOCATION"
     else
         printf '# Brought by you; never created or destroyed by this lab.\n'
