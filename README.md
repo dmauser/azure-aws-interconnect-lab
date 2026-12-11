@@ -882,6 +882,10 @@ aws_dx_gateway.lab             where it lands
 > lose that race and fail with `ConflictError: operation already in progress`. The same
 > command above walks `Provisioned → NotProvisioned → DeProvisioned` over ~10 minutes;
 > once it reads `DeProvisioned`, re-run `99-destroy` and the circuit goes in ~20 seconds.
+> It does not always reach `DeProvisioned`: on the 2026-12 teardown the circuit sat at
+> `NotProvisioned` / `provisioningState: Failed` and kept returning `ConflictError` for
+> ~25 minutes before a delete went through, so just retry every few minutes. Re-runs work
+> after `terraform output` is empty — `99-destroy` falls back to `terraform.tfvars`.
 > The script detects this and tells you, rather than reporting a clean teardown.
 >
 > Full detail in [lesson 10](docs/lessons-learned.md).
