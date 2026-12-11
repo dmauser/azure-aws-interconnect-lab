@@ -157,7 +157,8 @@ if [[ -n "$tf_json" ]] && jq -e 'has("resource_names") and (.resource_names.valu
 else
     Write-Warn 'No Terraform outputs found - falling back to prefix-based names.'
     prefix=$(Read-Required 'Resource name prefix (e.g. mcilab)')
-    rg="rg-$prefix-azure"
+    read -r -p "Azure resource group (default rg-$prefix-aws): " rg
+    rg=${rg:-rg-$prefix-aws}
     vgw_name="vgw-$prefix"
     interconnect_mode='existing'
     if [[ -z "$AWS_PROFILE" ]]; then

@@ -40,7 +40,7 @@ dx_gateway_id = "REPLACE-ME"
 # interconnect_bandwidth_mbps   = 500    # free tier; any other speed is billed on both clouds
 # allow_billed_interconnect_bandwidth = false  # must be true for any speed but 500
 # dx_gateway_asn                = 64512
-# azure_mci_api_version         = "2025-09-01"  # earlier versions omit activationKey
+# azure_mci_api_version         = "2026-05-01"  # >= 2025-09-01; earlier omit activationKey
 
 ##############################################################################
 # REQUIRED - placement
@@ -60,6 +60,10 @@ azure_location     = "eastus2"
 # prefix      = "mcilab"
 # aws_profile = "mcilab"
 # aws_region  = "us-east-1"
+
+# Azure resource group. Unset derives rg-<prefix>-aws. A lab built before that
+# default used rg-<prefix>-azure - pin it here or the next plan replaces it.
+# azure_resource_group_name = "rg-mcilab-aws"
 
 # Demo mode: build both landing zones and the ExpressRoute gateway, but leave
 # the clouds unjoined so the link can be completed live. Flip to true and

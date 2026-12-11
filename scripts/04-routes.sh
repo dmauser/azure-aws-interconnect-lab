@@ -288,6 +288,21 @@ Print-Nic-Effective() {
     ' <<<"$rows" | Column-Table
 }
 
+Print-Circuit-Routes() {
+    local rows=$1
+    if [[ "$JSON_OUTPUT" == true ]]; then return; fi
+
+    if ! Json-Array-Has-Rows "$rows"; then
+        Write-Note '(empty)' 'Yellow'
+        return
+    fi
+
+    jq -r '
+        (["network", "nextHop"], (.[]? | [(.network // ""), (.nextHop // "")]))
+        | @tsv
+    ' <<<"$rows" | Column-Table
+}
+
 Print-Aws-Routes() {
     local rows=$1
     if [[ "$JSON_OUTPUT" == true ]]; then return; fi
@@ -402,11 +417,13 @@ prefix=$(jq -r '.resource_names.value.prefix // empty' <<<"$tf_json")
 nic_name="nic-$prefix-vm"
 aws_route_table_name=$(jq -r '.resource_names.value.aws_route_table // empty' <<<"$tf_json")
 dx_gw_id=$(jq -r '.dx_gateway_id.value // empty' <<<"$tf_json")
+circuit_id=$(jq -r '.express_route_circuit_id.value // empty' <<<"$tf_json")
 
 learned_routes_json='null'
 bgp_peers_json='null'
 advertised_routes_json='{}'
 nic_effective_json='null'
+circuit_routes_json='null'
 aws_route_table_json='null'
 vgw_propagation_json='null'
 dxgw_association_json='null'
@@ -434,7 +451,7 @@ if [[ "$JSON_OUTPUT" != true ]]; then
 fi
 
 ##############################################################################
-Write-Step 'Azure 1/4  ExpressRoute gateway - LEARNED routes (inbound)'
+Write-Step 'Azure 1/5  ExpressRoute gateway - LEARNED routes (inbound)'
 ##############################################################################
 if Run-Command learned_raw learned_err az network vnet-gateway list-learned-routes \
     --name "$gw_name" --resource-group "$rg_name" \
@@ -451,7 +468,7 @@ else
 fi
 
 ##############################################################################
-Write-Step 'Azure 2/4  BGP peer status'
+Write-Step 'Azure 2/5  BGP peer status'
 ##############################################################################
 if Run-Command peers_raw peers_err az network vnet-gateway list-bgp-peer-status \
     --name "$gw_name" --resource-group "$rg_name" \
@@ -468,7 +485,7 @@ else
 fi
 
 ##############################################################################
-Write-Step 'Azure 3/4  ExpressRoute gateway - ADVERTISED routes (outbound)'
+Write-Step 'Azure 3/5  ExpressRoute gateway - ADVERTISED routes (outbound)'
 ##############################################################################
 # The direction 02-verify never checks. If AWS cannot reach the Azure spoke, the
 # cause is almost always that the spoke prefix is missing here, which means
@@ -504,7 +521,7 @@ for peer in "${remote_peers[@]}"; do
 done
 
 ##############################################################################
-Write-Step 'Azure 4/4  Effective routes on the VM NIC (data plane)'
+Write-Step 'Azure 4/5  Effective routes on the VM NIC (data plane)'
 ##############################################################################
 # Learned routes are the gateway's view. This is what the VM's traffic actually
 # follows, after peering, NSGs and system routes are applied.
@@ -519,7 +536,63 @@ if Run-Command eff_raw eff_err az network nic show-effective-route-table \
         Write-Warn "could not parse effective routes for ${nic_name} as JSON."
     fi
 else
-    Write-Warn "could not read effective routes for ${nic_name}: $(First-Line "$eff_err")"
+    if [[ "$eff_err" == *NicMustBeAttachedToRunningVm* ]]; then
+        Write-Warn 'could not read effective routes: the Azure VM is not running (auto-shutdown?). Start it with az vm start, then re-run.'
+    else
+        Write-Warn "could not read effective routes for ${nic_name}: $(First-Line "$eff_err")"
+    fi
+fi
+
+##############################################################################
+Write-Step 'Azure 5/5  ExpressRoute circuit route table (Microsoft edges)'
+##############################################################################
+# The portal's circuit "Routes" blade. A MultiCloud circuit has no
+# AzurePrivatePeering, so `az network express-route list-route-tables` fails
+# with ExpressRouteBgpPeeringNotFound. The blade instead calls the
+# circuit-level POST .../routeTable action (async, 202 + Location). Each call
+# answers from ONE Microsoft edge picked by the platform - the request body is
+# ignored - so sample a few times and merge: on a healthy 4-link interconnect
+# the AWS prefix shows up to four next hops (169.254.255.1/.5/.9/.13).
+Get-Circuit-Routes() {
+    local token uri headers status loc body samples='[]' i deadline
+    [[ -n "$circuit_id" ]] || { echo 'Terraform output express_route_circuit_id is empty.'; return 1; }
+    token=$(az account get-access-token --subscription "$AZURE_SUBSCRIPTION" \
+        --query accessToken -o tsv 2>/dev/null | tr -d '\r') || true
+    [[ -n "$token" ]] || { echo 'could not get an ARM access token.'; return 1; }
+    uri="https://management.azure.com${circuit_id}/routeTable?api-version=2026-05-01"
+    headers=$(mktemp)
+    for i in 1 2 3 4 5 6; do
+        status=$(curl -sS -o /dev/null -D "$headers" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{}' "$uri") || { rm -f "$headers"; echo 'routeTable POST failed.'; return 1; }
+        if [[ "$status" != 202 ]]; then
+            rm -f "$headers"; echo "routeTable returned HTTP $status"; return 1
+        fi
+        loc=$(tr -d '\r' <"$headers" | awk 'tolower($1) == "location:" {print $2}')
+        deadline=$((SECONDS + 60))
+        while :; do
+            sleep 2
+            body=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $token" "$loc") || body=$'\n000'
+            status=${body##*$'\n'}
+            body=${body%$'\n'*}
+            [[ "$status" == 202 && $SECONDS -lt $deadline ]] || break
+        done
+        if [[ "$status" != 200 ]]; then
+            rm -f "$headers"; echo "routeTable result returned HTTP $status"; return 1
+        fi
+        samples=$(jq -c --argjson s "$samples" '$s + [.value[]? | {network, nextHop}]' <<<"$body")
+    done
+    rm -f "$headers"
+    jq -c 'unique_by([.network, .nextHop]) | sort_by(.network, .nextHop)' <<<"$samples"
+}
+
+if circuit_out=$(Get-Circuit-Routes); then
+    circuit_routes_json=$circuit_out
+    Print-Circuit-Routes "$circuit_routes_json"
+    Write-Note 'Merged from 6 samples, one Microsoft edge each. AWS prefixes point at 169.254.255.x (AWS edges),'
+    Write-Note 'Azure prefixes at the ER gateway instances in GatewaySubnet. Fewer than 4 AWS next hops can just be sampling.'
+else
+    Write-Warn "could not read the circuit route table: $circuit_out"
 fi
 
 ##############################################################################
@@ -650,6 +723,7 @@ if [[ "$JSON_OUTPUT" == true ]]; then
         --argjson bgpPeers "$bgp_peers_json" \
         --argjson advertisedRoutes "$advertised_routes_json" \
         --argjson nicEffective "$nic_effective_json" \
+        --argjson circuitRoutes "$circuit_routes_json" \
         --argjson awsRouteTable "$aws_route_table_json" \
         --argjson vgwPropagation "$vgw_propagation_json" \
         --argjson dxgwAssociation "$dxgw_association_json" \
@@ -659,6 +733,7 @@ if [[ "$JSON_OUTPUT" == true ]]; then
             bgpPeers: $bgpPeers,
             advertisedRoutes: $advertisedRoutes,
             nicEffective: $nicEffective,
+            circuitRoutes: $circuitRoutes,
             awsRouteTable: $awsRouteTable,
             vgwPropagation: $vgwPropagation,
             dxgwAssociation: $dxgwAssociation,

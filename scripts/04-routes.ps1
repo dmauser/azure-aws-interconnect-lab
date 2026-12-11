@@ -13,6 +13,7 @@
              2. BGP peer status (the sessions carrying them)
              3. Advertised routes per peer (what Azure sent)
              4. Effective routes on the VM NIC (what the data plane uses)
+             5. ExpressRoute circuit route table (what the Microsoft edges hold)
       AWS    5. VPC route table (what the subnet uses)
              6. Virtual private gateway route propagation
              7. Direct Connect gateway association and allowed prefixes
@@ -78,6 +79,7 @@ $data = [ordered]@{
     bgpPeers        = $null
     advertisedRoutes= $null
     nicEffective    = $null
+    circuitRoutes   = $null
     awsRouteTable   = $null
     vgwPropagation  = $null
     dxgwAssociation = $null
@@ -120,7 +122,7 @@ try {
     }
 
     ##########################################################################
-    Write-Section 'Azure 1/4  ExpressRoute gateway - LEARNED routes (inbound)'
+    Write-Section 'Azure 1/5  ExpressRoute gateway - LEARNED routes (inbound)'
     ##########################################################################
     try {
         $learned = (az network vnet-gateway list-learned-routes `
@@ -135,7 +137,7 @@ try {
     }
 
     ##########################################################################
-    Write-Section 'Azure 2/4  BGP peer status'
+    Write-Section 'Azure 2/5  BGP peer status'
     ##########################################################################
     $peers = @()
     try {
@@ -151,7 +153,7 @@ try {
     }
 
     ##########################################################################
-    Write-Section 'Azure 3/4  ExpressRoute gateway - ADVERTISED routes (outbound)'
+    Write-Section 'Azure 3/5  ExpressRoute gateway - ADVERTISED routes (outbound)'
     ##########################################################################
     # The direction 02-verify never checks. If AWS cannot reach the Azure
     # spoke, the cause is almost always that the spoke prefix is missing here,
@@ -176,14 +178,22 @@ try {
     $data.advertisedRoutes = $advertised
 
     ##########################################################################
-    Write-Section 'Azure 4/4  Effective routes on the VM NIC (data plane)'
+    Write-Section 'Azure 4/5  Effective routes on the VM NIC (data plane)'
     ##########################################################################
     # Learned routes are the gateway's view. This is what the VM's traffic
     # actually follows, after peering, NSGs and system routes are applied.
     try {
-        $eff = (az network nic show-effective-route-table `
+        $effOut = @(az network nic show-effective-route-table `
                 --name $nicName --resource-group $rgName `
-                --subscription $AzureSubscription -o json 2>$null | ConvertFrom-Json).value
+                --subscription $AzureSubscription -o json 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            $msg = ($effOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | Select-Object -First 1)
+            if ("$msg" -match 'NicMustBeAttachedToRunningVm') {
+                throw 'the Azure VM is not running (auto-shutdown?). Start it with az vm start, then re-run.'
+            }
+            throw "$msg"
+        }
+        $eff = (($effOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n" | ConvertFrom-Json).value
         $data.nicEffective = $eff
         $rows = $eff | ForEach-Object {
             [pscustomobject]@{
@@ -199,6 +209,49 @@ try {
     }
     catch {
         Write-Note "could not read effective routes for ${nicName}: $($_.Exception.Message)" 'Yellow'
+    }
+
+    ##########################################################################
+    Write-Section 'Azure 5/5  ExpressRoute circuit route table (Microsoft edges)'
+    ##########################################################################
+    # The portal's circuit "Routes" blade. A MultiCloud circuit has no
+    # AzurePrivatePeering, so `az network express-route list-route-tables`
+    # fails with ExpressRouteBgpPeeringNotFound. The blade instead calls the
+    # circuit-level POST .../routeTable action (async, 202 + Location). Each
+    # call answers from ONE Microsoft edge picked by the platform - the request
+    # body is ignored - so sample it a few times and merge: on a healthy
+    # 4-link interconnect the AWS prefix shows up to four next hops
+    # (169.254.255.1/.5/.9/.13).
+    try {
+        $circuitId = $tf.express_route_circuit_id.value
+        if (-not $circuitId) { throw 'Terraform output express_route_circuit_id is empty.' }
+        $token = az account get-access-token --subscription $AzureSubscription --query accessToken -o tsv 2>$null
+        if (-not $token) { throw 'could not get an ARM access token.' }
+        $hdr = @{ Authorization = "Bearer $token" }
+        $uri = "https://management.azure.com$circuitId/routeTable?api-version=2026-05-01"
+        $seen = [ordered]@{}
+        foreach ($i in 1..6) {
+            $r = Invoke-WebRequest -Method Post -Uri $uri -Headers $hdr -ContentType 'application/json' -Body '{}' -SkipHttpErrorCheck
+            if ($r.StatusCode -ne 202) { throw "routeTable returned HTTP $($r.StatusCode): $($r.Content)" }
+            $loc = [string]$r.Headers.Location
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+                Start-Sleep -Seconds 2
+                $x = Invoke-WebRequest -Uri $loc -Headers $hdr -SkipHttpErrorCheck
+            } while ($x.StatusCode -eq 202 -and (Get-Date) -lt $deadline)
+            if ($x.StatusCode -ne 200) { throw "routeTable result returned HTTP $($x.StatusCode)" }
+            foreach ($route in ($x.Content | ConvertFrom-Json).value) {
+                $seen["$($route.network)|$($route.nextHop)"] = [pscustomobject]@{ network = $route.network; nextHop = $route.nextHop }
+            }
+        }
+        $circuitRows = @($seen.Values | Sort-Object network, nextHop)
+        $data.circuitRoutes = $circuitRows
+        Show-Table $circuitRows @('network', 'nextHop')
+        Write-Note 'Merged from 6 samples, one Microsoft edge each. AWS prefixes point at 169.254.255.x (AWS edges),'
+        Write-Note 'Azure prefixes at the ER gateway instances in GatewaySubnet. Fewer than 4 AWS next hops can just be sampling.'
+    }
+    catch {
+        Write-Note "could not read the circuit route table: $($_.Exception.Message)" 'Yellow'
     }
 
     ##########################################################################
