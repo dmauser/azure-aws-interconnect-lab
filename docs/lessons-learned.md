@@ -521,6 +521,9 @@ an ExpressRoute circuit quietly remained.
 |---|---|
 | `aws ... -o json` | **AWS CLI needs `--output json`.** `-o` is Azure-CLI-only and fails with `Unknown options: -o, json`. Cost the most debugging per character of any item here. |
 | `aws interconnect list-connections` field names | Returns `id`, not `name` or `connectionId`. The attach point is `attachPoint.directConnectGateway`. |
+| 500 Mbps free-tier redeem | Azure's `expressRouteServiceProviders` still lists only `1Gbps` for AWS, but the Azure-first `PUT` at 500 works and AWS redeems it as **free tier**. The first redeem can fail with `Unable to create free trial connection. Your account's billing information could not be verified.` — transient; a targeted saved-plan retry on `awscc_interconnect_connection.lab` succeeded with the same key minutes later. The error only appears when the whole ~30 min apply ends; `aws cloudcontrol list-resource-requests` shows it within seconds. |
+| `aws cloudcontrol get-resource` on the interconnect | Returns `ActivationKey` in **plaintext**. Use `aws interconnect list-connections` instead. |
+| Dashboard workbook with Traffic Analytics off | `[for i in concat(...) : i if cond]` still evaluates the inner list, so indexing a map built only when `cond` is true fails with `Invalid index`. Guard with a ternary instead. |
 | `terraform destroy -target=azurerm_x.y` in PowerShell | PowerShell mangles it into `-target=azurerm_x`. Quote the whole argument: `'-target=azurerm_x.y'`. |
 | ER gateway `public_ip_address_id` | Rejected by azurerm 4.x — ExpressRoute gateways get a platform-managed public IP. Also saves ~$4/mo. |
 | `aws_vpn_gateway_route_propagation` | Races VGW attachment and fails with `couldn't find resource`. Use `propagating_vgws = [...]` inline on `aws_route_table` instead. |

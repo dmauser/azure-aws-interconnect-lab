@@ -891,18 +891,30 @@ aws_dx_gateway.lab             where it lands
 > | Azure | **$0/month**, Local or Premium, and no egress meter | Billed monthly — 1 Gbps Local is ~USD 949 in Zone 1 |
 >
 > Any speed other than 500 fails at `plan` unless you also set
-> `allow_billed_interconnect_bandwidth = true`. Three traps:
+> `allow_billed_interconnect_bandwidth = true`. Four traps:
 >
 > - **Only the first one is free.** A second 500 Mbps interconnect to Azure in the same
 >   AWS Region is billed on the AWS side.
 > - **Free tier cannot be converted to paid.** AWS will not resize a free interconnect;
 >   moving to 1 Gbps means rebuilding the pair.
-> - **500 Mbps may be quota-gated on Azure.** AWS warns that the speed "could be subject to
->   quotas on the other CSP". At the time of writing, Azure's `expressRouteServiceProviders`
->   list for `AWS` still only advertised `1Gbps`, while the Azure price sheet and AWS's
->   `list-environments` both offer 500 Mbps. If the circuit `PUT` rejects 500, create the
->   pair AWS-first from the AWS console's **Free Tier** flow, redeem the key on Azure, and
->   point `existing` mode at the result.
+> - **Azure's provider list is stale — ignore it.** Azure's `expressRouteServiceProviders`
+>   list for `AWS` still only advertises `1Gbps`, yet the Azure-first `PUT` at 500 Mbps
+>   succeeds, and AWS redeems the key as a **free-tier** connection. Verified on this lab
+>   2026-12-10 (`us-east-1` / `useast`).
+> - **The free-tier redeem can fail transiently.** The first redeem may be rejected with
+>   `Unable to create free trial connection. Your account's billing information could not be
+>   verified. Please try again later.` The rest of the apply still completes, and
+>   `awscc_interconnect_connection.lab` is the only failure. Re-run just that resource with a
+>   saved plan; the same activation key worked on the retry a few minutes later:
+>
+>   ```powershell
+>   terraform plan '-target=awscc_interconnect_connection.lab' -out=tfplan-retry
+>   terraform apply tfplan-retry
+>   # wait for AWS "available" + Azure "Provisioned" (~15 min), then:
+>   terraform plan -out=tfplan; terraform apply tfplan
+>   ```
+>
+>   If it keeps failing, check the AWS account's payment method in the Billing console.
 >
 > `scripts/00-configure` still makes you confirm explicitly before it will write
 > `interconnect_mode = "create"`.
