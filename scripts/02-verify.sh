@@ -233,6 +233,9 @@ fi
 rg_name=$(jq -r '.resource_names.value.resource_group // empty' <<<"$tf_json")
 gw_name=$(jq -r '.resource_names.value.er_gateway // empty' <<<"$tf_json")
 aws_route_table=$(jq -r '.resource_names.value.aws_route_table // empty' <<<"$tf_json")
+azure_vm=$(jq -r '.resource_names.value.azure_vm // empty' <<<"$tf_json")
+aws_vm=$(jq -r '.resource_names.value.aws_vm // empty' <<<"$tf_json")
+az_vm_state=''
 
 az_private=$(jq -r '.azure_vm_private_ip.value // empty' <<<"$tf_json")
 az_public=$(jq -r '.azure_vm_public_ip.value // empty' <<<"$tf_json")
@@ -353,9 +356,40 @@ if [[ "$SKIP_DATA_PLANE" != true ]]; then
         -o ConnectTimeout=15
     )
 
+    # The Azure VM has a nightly auto-shutdown and also hosts the latency
+    # collector. A deallocated VM otherwise surfaces as an SSH timeout that
+    # looks exactly like an NSG or routing fault.
+    az_vm_state=$(az vm get-instance-view --name "$azure_vm" --resource-group "$rg_name" \
+        --subscription "$AZURE_SUBSCRIPTION" \
+        --query "instanceView.statuses[?starts_with(code,'PowerState/')].displayStatus | [0]" \
+        -o tsv 2>/dev/null | tr -d '\r') || az_vm_state=''
+    aws_vm_state=$(aws ec2 describe-instances --profile "$AWS_PROFILE" --output json \
+        --filters "Name=tag:Name,Values=$aws_vm" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+        --query 'Reservations[].Instances[].State.Name | [0]' 2>/dev/null | tr -d '\r' | jq -r '. // empty') || aws_vm_state=''
+    vms_up=true
+    if [[ "$az_vm_state" != 'VM running' ]]; then
+        Write-Bad "Azure VM $azure_vm is '$az_vm_state' (auto-shutdown?). Start it with:"
+        Write-Info "az vm start -g $rg_name -n $azure_vm --subscription $AZURE_SUBSCRIPTION"
+        FAILED+=("Azure VM is not running ($az_vm_state)")
+        vms_up=false
+    fi
+    if [[ "$aws_vm_state" != 'running' ]]; then
+        Write-Bad "AWS VM $aws_vm is '$aws_vm_state'."
+        FAILED+=("AWS VM is not running ($aws_vm_state)")
+        vms_up=false
+    fi
+    if [[ "$vms_up" != true ]]; then
+        Write-Warn 'skipping the VM-to-VM pings until both VMs are running.'
+    fi
+fi
+
+if [[ "$SKIP_DATA_PLANE" != true && "$vms_up" == true ]]; then
+    # Each remote command exits with the PING result, not the trailing probe:
+    # the shell's exit code is its last command, and a traceroute or MTU probe
+    # that "succeeds" used to mask a 100% packet-loss ping.
     printf '\n%s  Azure (%s) -> AWS (%s)%s\n' "$C_YELLOW" "$az_private" "$aws_private" "$C_RESET"
     set +e
-    ssh_out=$(ssh "${ssh_opts[@]}" "azureuser@$az_public" "ping -c 4 -W 3 $aws_private; echo '--- MTU probe ---'; ping -M do -s 1372 -c 2 -W 3 $aws_private" 2>&1)
+    ssh_out=$(ssh "${ssh_opts[@]}" "azureuser@$az_public" "ping -c 4 -W 3 $aws_private; rc=\$?; echo '--- MTU probe ---'; ping -M do -s 1372 -c 2 -W 3 $aws_private || rc=1; exit \$rc" 2>&1)
     ssh_exit=$?
     set -e
     printf '%s\n' "$ssh_out"
@@ -365,7 +399,7 @@ if [[ "$SKIP_DATA_PLANE" != true ]]; then
 
     printf '\n%s  AWS (%s) -> Azure (%s)%s\n' "$C_YELLOW" "$aws_private" "$az_private" "$C_RESET"
     set +e
-    ssh_out=$(ssh "${ssh_opts[@]}" "ec2-user@$aws_public" "ping -c 4 -W 3 $az_private; echo '--- traceroute ---'; traceroute -n -w 2 -m 8 $az_private" 2>&1)
+    ssh_out=$(ssh "${ssh_opts[@]}" "ec2-user@$aws_public" "ping -c 4 -W 3 $az_private; rc=\$?; echo '--- traceroute ---'; traceroute -n -w 2 -m 8 $az_private; exit \$rc" 2>&1)
     ssh_exit=$?
     set -e
     printf '%s\n' "$ssh_out"
@@ -411,7 +445,11 @@ if [[ "$probe_enabled" == 'true' ]]; then
         fi
     else
         Write-Warn "collector unreachable at $probe_url"
-        Write-Info 'Check that the NSG permits your current public IP on the dashboard port.'
+        if [[ -n "$az_vm_state" && "$az_vm_state" != 'VM running' ]]; then
+            Write-Info 'The collector runs on the Azure VM, which is not running - start it first.'
+        else
+            Write-Info 'Check that the NSG permits your current public IP on the dashboard port.'
+        fi
     fi
 fi
 

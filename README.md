@@ -52,8 +52,8 @@ pwsh scripts/99-destroy.ps1       # when you are done - most of the cost is hour
   pwsh scripts/04-routes.ps1                 # both ends, incl. BGP peer status - bash: ./scripts/04-routes.sh
 
   # or straight from the gateway
-  az network vnet-gateway list-learned-routes  -g rg-mcilab-azure -n ergw-mcilab -o table
-  az network vnet-gateway list-bgp-peer-status -g rg-mcilab-azure -n ergw-mcilab -o table
+  az network vnet-gateway list-learned-routes  -g rg-mcilab-aws -n ergw-mcilab -o table
+  az network vnet-gateway list-bgp-peer-status -g rg-mcilab-aws -n ergw-mcilab -o table
   ```
 
   Annotated healthy output for both clouds: [docs/control-plane.md](docs/control-plane.md).
@@ -541,6 +541,7 @@ It shows, on one page with a time-range picker:
 |---|---|---|
 | **Data plane** | Connection Monitor (`NWConnectionMonitorTestResult` / `PathResult`) | Status per test, avg/p95 RTT, failed-check %, ICMP jitter, latest traceroute path |
 | **Control plane** | ER gateway platform metrics | Routes learned from / advertised to each BGP peer, route churn, bits/s, CPU, active flows |
+| **Interconnect** | ExpressRoute circuit + connection metrics | Multicloud bits in/out on the circuit, **QoS drops** (non-zero = traffic hit the circuit bandwidth, 500 Mbps on the free tier), connection bits in/out |
 | **Traffic** | Traffic Analytics (`NTANetAnalytics`) | Bytes and top flows to/from the AWS VPC. Only included when `enable_flow_logs` and `enable_traffic_analytics` are both on |
 
 Reading it:
@@ -554,7 +555,10 @@ Reading it:
   traceroute lands on different ones. Watch for a *new* next hop, not the count.
 
 Workbooks are free and every panel reads data the lab already collects, so the dashboard
-adds no cost. It is Azure-only: there is no CloudWatch panel, and the hub-vantage latency
+adds no cost. It is Azure-only: there is no CloudWatch panel. The AWS-side equivalent is
+the `AWS/Interconnect` CloudWatch namespace (dimension `InterconnectId`):
+`ConnectionBps{Ingress,Egress}`, `ConnectionPps{Ingress,Egress}` and
+`ConnectionUtilization{Ingress,Egress}`. The hub-vantage latency
 lives on the [probe dashboard](#latency-probe).
 
 ### Dumping every routing table
@@ -869,7 +873,7 @@ aws_dx_gateway.lab             where it lands
 > with:
 >
 > ```powershell
-> az network express-route show -n erc-mcilab-aws -g rg-mcilab-azure `
+> az network express-route show -n erc-mcilab-aws -g rg-mcilab-aws `
 >   --query serviceProviderProvisioningState -o tsv
 > ```
 >
@@ -985,7 +989,7 @@ Every resource name derives from **`var.prefix`** (default `mcilab`):
 
 | | Name | | Name |
 |---|---|---|---|
-| Resource group | `rg-mcilab-azure` | ER gateway | `ergw-mcilab` |
+| Resource group | `rg-mcilab-aws` | ER gateway | `ergw-mcilab` |
 | Azure VM | `vm-mcilab-azure` | ER connection | `conn-mcilab-to-aws` |
 | AWS VM | `vm-mcilab-aws` | AWS route table | `rt-mcilab-vm` |
 | Hub / spoke VNet | `vnet-mcilab-hub` / `-spoke` | AWS VGW | `vgw-mcilab` |
@@ -993,6 +997,12 @@ Every resource name derives from **`var.prefix`** (default `mcilab`):
 `mci` is Microsoft's own abbreviation for Multicloud Interconnect, and `-lab` marks the
 resources as disposable. The Azure VM is `-azure` rather than `-az` on purpose: `az` reads
 as *availability zone* the moment you are looking at the AWS half of the diagram.
+
+The resource group is `rg-<prefix>-aws` — named for the cloud it connects to, so it
+cannot collide with another `mcilab` lab (for example an Azure↔GCP one) in the same
+subscription. Override it with `azure_resource_group_name`. Labs built before this
+default used `rg-mcilab-azure`; pin that value in `terraform.tfvars` to keep such a lab,
+because changing the name replaces the group and everything in it.
 
 **The scripts hardcode none of these** — they read the
 [`resource_names`](terraform/outputs.tf) output instead:

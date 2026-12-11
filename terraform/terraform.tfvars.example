@@ -61,6 +61,10 @@ azure_location     = "eastus2"
 # aws_profile = "mcilab"
 # aws_region  = "us-east-1"
 
+# Azure resource group. Unset derives rg-<prefix>-aws. A lab built before that
+# default used rg-<prefix>-azure - pin it here or the next plan replaces it.
+# azure_resource_group_name = "rg-mcilab-aws"
+
 # Demo mode: build both landing zones and the ExpressRoute gateway, but leave
 # the clouds unjoined so the link can be completed live. Flip to true and
 # re-apply to finish it.

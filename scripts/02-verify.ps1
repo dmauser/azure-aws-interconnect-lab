@@ -183,13 +183,40 @@ if (-not $SkipDataPlane) {
 
     $sshOpts = @('-i', $keyPath, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=15')
 
+    # The Azure VM has a nightly auto-shutdown and also hosts the latency
+    # collector. A deallocated VM otherwise surfaces as an SSH timeout that
+    # looks exactly like an NSG or routing fault.
+    $azVmState = az vm get-instance-view --name $names.azure_vm --resource-group $names.resource_group `
+        --subscription $AzureSubscription --query "instanceView.statuses[?starts_with(code,'PowerState/')].displayStatus | [0]" -o tsv 2>$null
+    $awsVmState = aws ec2 describe-instances --profile $AwsProfile --output json `
+        --filters "Name=tag:Name,Values=$($names.aws_vm)" "Name=instance-state-name,Values=pending,running,stopping,stopped" `
+        --query 'Reservations[].Instances[].State.Name | [0]' 2>$null | ConvertFrom-Json
+    $vmsUp = $true
+    if ($azVmState -ne 'VM running') {
+        Write-Host "  [FAIL] Azure VM $($names.azure_vm) is '$azVmState' (auto-shutdown?). Start it with:" -ForegroundColor Red
+        Write-Host "         az vm start -g $($names.resource_group) -n $($names.azure_vm) --subscription $AzureSubscription" -ForegroundColor Red
+        $failures += "Azure VM is not running ($azVmState)"
+        $vmsUp = $false
+    }
+    if ($awsVmState -ne 'running') {
+        Write-Host "  [FAIL] AWS VM $($names.aws_vm) is '$awsVmState'." -ForegroundColor Red
+        $failures += "AWS VM is not running ($awsVmState)"
+        $vmsUp = $false
+    }
+    if (-not $vmsUp) { Write-Host '  skipping the VM-to-VM pings until both VMs are running.' -ForegroundColor Yellow }
+}
+
+if (-not $SkipDataPlane -and $vmsUp) {
+    # Each remote command exits with the PING result, not the trailing probe:
+    # the shell's exit code is its last command, and a traceroute or MTU probe
+    # that "succeeds" used to mask a 100% packet-loss ping.
     Write-Host "`n  Azure ($azPrivate) -> AWS ($awsPrivate)" -ForegroundColor Yellow
-    $out = & ssh @sshOpts "azureuser@$azPublic" "ping -c 4 -W 3 $awsPrivate; echo '--- MTU probe ---'; ping -M do -s 1372 -c 2 -W 3 $awsPrivate" 2>&1
+    $out = & ssh @sshOpts "azureuser@$azPublic" "ping -c 4 -W 3 $awsPrivate; rc=`$?; echo '--- MTU probe ---'; ping -M do -s 1372 -c 2 -W 3 $awsPrivate || rc=1; exit `$rc" 2>&1
     $out | Write-Host
     if ($LASTEXITCODE -ne 0) { $failures += 'Azure -> AWS ping failed' }
 
     Write-Host "`n  AWS ($awsPrivate) -> Azure ($azPrivate)" -ForegroundColor Yellow
-    $out = & ssh @sshOpts "ec2-user@$awsPublic" "ping -c 4 -W 3 $azPrivate; echo '--- traceroute ---'; traceroute -n -w 2 -m 8 $azPrivate" 2>&1
+    $out = & ssh @sshOpts "ec2-user@$awsPublic" "ping -c 4 -W 3 $azPrivate; rc=`$?; echo '--- traceroute ---'; traceroute -n -w 2 -m 8 $azPrivate; exit `$rc" 2>&1
     $out | Write-Host
     if ($LASTEXITCODE -ne 0) { $failures += 'AWS -> Azure ping failed' }
 }
@@ -231,7 +258,12 @@ if ($names.probe_enabled) {
     }
     catch {
         Write-Host "  [warn] collector unreachable at $probeUrl : $($_.Exception.Message)" -ForegroundColor Yellow
-        Write-Host '         Check that the NSG permits your current public IP on the dashboard port.' -ForegroundColor Yellow
+        if ($azVmState -and $azVmState -ne 'VM running') {
+            Write-Host '         The collector runs on the Azure VM, which is not running - start it first.' -ForegroundColor Yellow
+        }
+        else {
+            Write-Host '         Check that the NSG permits your current public IP on the dashboard port.' -ForegroundColor Yellow
+        }
     }
 }
 

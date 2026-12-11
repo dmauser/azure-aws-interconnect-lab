@@ -52,7 +52,7 @@ The learned-route tables are the only place these show up *before* you start deb
 ```powershell
 # Azure: what the ExpressRoute gateway has learned
 az network vnet-gateway list-learned-routes `
-  --name ergw-mcilab --resource-group rg-mcilab-azure --output table
+  --name ergw-mcilab --resource-group rg-mcilab-aws --output table
 
 # AWS: what the VPC route table has been given by the VGW
 aws ec2 describe-route-tables `
@@ -71,10 +71,51 @@ pwsh scripts/04-routes.ps1                  # bash: ./scripts/04-routes.sh
 pwsh scripts/04-routes.ps1 -IncludeGuest    # plus the kernel route table on both VMs
 ```
 
-It prints seven sections: learned routes, BGP peer status, advertised routes per peer,
-effective routes on the Azure NIC, the VPC route table, VGW propagation, and the DXGW
-association. Each section is independent, so a half-broken path still yields a complete
-report.
+It prints eight sections: learned routes, BGP peer status, advertised routes per peer,
+effective routes on the Azure NIC, the circuit route table at the Microsoft edges, the VPC
+route table, VGW propagation, and the DXGW association. Each section is independent, so a
+half-broken path still yields a complete report.
+
+## Circuit route table — the Microsoft edges (new at GA)
+
+At GA the portal shows a **Routes** blade on the MultiCloud circuit itself: the routes
+held by the Microsoft edge routers *between* the two clouds, one hop before the gateway.
+
+![The circuit Routes blade in the Azure portal](circuit-routes-portal.png)
+
+`az network express-route list-route-tables` **does not work** on these circuits. It
+needs an `AzurePrivatePeering`, and a MultiCloud circuit has none, so it fails with
+`ExpressRouteBgpPeeringNotFound`. The blade calls a circuit-level action instead:
+
+```text
+POST {circuitId}/routeTable?api-version=2025-09-01    body: {}
+-> 202 + Location header; poll Location until 200 {"value":[{"network","nextHop"}]}
+```
+
+`az rest` does not follow that long-running operation, so `04-routes` (section Azure 5/5)
+calls it with a bearer token and polls. Each call answers from **one** Microsoft edge
+chosen by the platform (the request body is ignored), so the script samples six times and
+merges the unique rows. A healthy dump:
+
+```
+network        nextHop
+-------        -------
+10.100.0.0/24  10.100.0.12
+10.100.0.0/24  10.100.0.13
+10.100.1.0/24  10.100.0.12
+10.100.1.0/24  10.100.0.13
+10.200.0.0/16  169.254.255.1
+10.200.0.0/16  169.254.255.9
+10.200.0.0/16  169.254.255.13
+```
+
+- **Azure prefixes** point at the ExpressRoute gateway instances in the `GatewaySubnet`.
+- **The AWS prefix** points into `169.254.255.0/24`, the range reserved for the
+  interconnect underlay (with the DXGW side reached over each link). Across samples you
+  should see `.1`, `.5`, `.9` and `.13`, one per link; a link that never appears is worth
+  checking against the BGP peer status.
+- The table is exposed by the platform, not configured: there is still no peering or
+  BGP session to set up.
 
 ## Azure side — what a healthy result looks like
 

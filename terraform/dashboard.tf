@@ -11,7 +11,11 @@
 #                    / advertised to each BGP peer, route churn, throughput,
 #                    CPU. Losing 10.200.0.0/16 here explains a data-plane
 #                    failure before anyone opens a shell.
-#   3. Traffic       Traffic Analytics flows to/from the AWS VPC. Only included
+#   3. Interconnect  ExpressRoute circuit and connection metrics: bits in/out
+#                    on the Multicloud Interconnect itself and QoS drops, which
+#                    is where the 500 Mbps free-tier cap shows up. Only when a
+#                    circuit is known (and, for the connection, attached).
+#   4. Traffic       Traffic Analytics flows to/from the AWS VPC. Only included
 #                    when flow logs and Traffic Analytics are both enabled,
 #                    because the NTANetAnalytics table does not exist otherwise.
 #
@@ -30,8 +34,13 @@ locals {
   dashboard_enabled = var.enable_observability
   dashboard_traffic = local.flow_logs == 1 && var.enable_traffic_analytics
 
-  workspace_resource_type = "microsoft.operationalinsights/workspaces"
-  gateway_resource_type   = "microsoft.network/virtualnetworkgateways"
+  workspace_resource_type  = "microsoft.operationalinsights/workspaces"
+  gateway_resource_type    = "microsoft.network/virtualnetworkgateways"
+  circuit_resource_type    = "microsoft.network/expressroutecircuits"
+  connection_resource_type = "microsoft.network/connections"
+
+  wb_circuit_id    = local.circuit_id
+  wb_connection_id = one(azurerm_virtual_network_gateway_connection.ergw[*].id)
 
   # Workbook metric aggregation codes: 1 = Sum, 3 = Max, 4 = Average.
   wb_sum = 1
@@ -89,9 +98,10 @@ locals {
 
   wb_section = {
     for k, v in {
-      data    = "### 1. Data plane - Connection Monitor (Azure VM -> AWS VM private IP)"
-      control = "### 2. Control plane - ExpressRoute gateway"
-      traffic = "### 3. Traffic - flows between the spoke and the AWS VPC (Traffic Analytics)"
+      data         = "### 1. Data plane - Connection Monitor (Azure VM -> AWS VM private IP)"
+      control      = "### 2. Control plane - ExpressRoute gateway"
+      interconnect = "### 3. Interconnect - ExpressRoute circuit and connection (QoS drops appear when traffic exceeds the circuit bandwidth)"
+      traffic      = "### 4. Traffic - flows between the spoke and the AWS VPC (Traffic Analytics)"
       } : k => {
       type    = 1
       name    = "section-${k}"
@@ -230,6 +240,42 @@ locals {
     },
   ]
 
+  # --- Interconnect ----------------------------------------------------------
+
+  # The circuit exposes MultiCloud* throughput and per-device QoS drops, the
+  # connection plain BitsIn/Out. QoS drops are the signal that traffic hit the
+  # provisioned bandwidth (500 Mbps on the free tier). On AWS the equivalent is
+  # the AWS/Interconnect CloudWatch namespace (Connection{Bps,Pps,Utilization}
+  # {Ingress,Egress}), which a workbook cannot read.
+  # A for-filter rather than cond ? [] : [...]: the two branches of a
+  # conditional must have the same tuple type, and an empty tuple does not.
+  wb_interconnect_metrics = [for m in [
+    {
+      name    = "erc-bps"
+      title   = "Circuit throughput (Multicloud bits in / out per second)"
+      metrics = ["MultiCloudBitsInPerSecond", "MultiCloudBitsOutPerSecond"]
+      agg     = local.wb_avg
+      rtype   = local.circuit_resource_type
+      rid     = local.wb_circuit_id
+    },
+    {
+      name    = "erc-qos-drops"
+      title   = "Circuit QoS drops (bits in / out per second) - non-zero means the bandwidth cap is hit"
+      metrics = ["PerDeviceQosDropBitsInPerSecond", "PerDeviceQosDropBitsOutPerSecond"]
+      agg     = local.wb_max
+      rtype   = local.circuit_resource_type
+      rid     = local.wb_circuit_id
+    },
+    {
+      name    = "conn-bps"
+      title   = "Gateway connection throughput (bits in / out per second)"
+      metrics = ["BitsInPerSecond", "BitsOutPerSecond"]
+      agg     = local.wb_avg
+      rtype   = local.connection_resource_type
+      rid     = local.wb_connection_id
+    },
+  ] : m if m.rid != null]
+
   # --- Traffic (optional) ----------------------------------------------------
 
   wb_aws_match = "(ipv4_is_in_range(SrcIp, '${var.aws_vpc_cidr}') or ipv4_is_in_range(DestIp, '${var.aws_vpc_cidr}'))"
@@ -312,6 +358,30 @@ locals {
     }
   }
 
+  wb_interconnect_item = {
+    for m in local.wb_interconnect_metrics : m.name => {
+      type        = 10
+      name        = m.name
+      customWidth = "50"
+      content = {
+        version                  = "MetricsItem/2.0"
+        title                    = m.title
+        size                     = 0
+        chartType                = 2
+        resourceType             = m.rtype
+        metricScope              = 0
+        resourceIds              = [m.rid]
+        timeContextFromParameter = "TimeRange"
+        timeContext              = { durationMs = local.wb_default_range_ms }
+        metrics = [for metric in m.metrics : {
+          namespace   = m.rtype
+          metric      = "${m.rtype}--${metric}"
+          aggregation = m.agg
+        }]
+      }
+    }
+  }
+
   workbook = {
     version = "Notebook/1.0"
     items = concat(
@@ -319,6 +389,10 @@ locals {
       [for q in local.wb_log_queries : local.wb_log_item[q.name]],
       [local.wb_section.control],
       [for m in local.wb_gateway_metrics : local.wb_metric_item[m.name]],
+      [for i in concat(
+        [local.wb_section.interconnect],
+        [for m in local.wb_interconnect_metrics : local.wb_interconnect_item[m.name]],
+      ) : i if length(local.wb_interconnect_metrics) > 0],
       local.dashboard_traffic ? concat(
         [local.wb_section.traffic],
         [for q in local.wb_traffic_queries : local.wb_log_item[q.name] if local.dashboard_traffic],

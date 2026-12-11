@@ -8,6 +8,12 @@ variable "prefix" {
   default     = "mcilab"
 }
 
+variable "azure_resource_group_name" {
+  description = "Azure resource group for the lab. Null derives rg-<prefix>-aws (rg-mcilab-aws), named for the cloud it connects to so it cannot collide with other mcilab labs (e.g. an Azure<->GCP one) in the same subscription. Labs built before this variable existed used rg-<prefix>-azure: pin that here to keep them from being replaced."
+  type        = string
+  default     = null
+}
+
 variable "tags" {
   description = "Extra tags merged into the default tag set on both clouds."
   type        = map(string)
